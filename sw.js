@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ares-kratos-office-v5.0';
+const CACHE_NAME = 'ares-kratos-office-v5.2';
 const ASSETS = [
   './',
   './index.html',

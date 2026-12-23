@@ -1403,12 +1403,16 @@
           <span id="apiKeyStatus" class="tag-pill">OFFLINE MODE</span>
         </div>
         <p style="font-size:12px;color:var(--slate);line-height:1.5;margin-bottom:10px;">
-          Isi API Key gratis dari Google AI Studio agar fitur scan gambar (Bukti Transfer, Foto Nota, Multi-Screenshot Mutasi Bank) membaca gambar langsung dari iPhone Anda. Tanpa API key, parser teks dan semua fitur utama tetap jalan 100% offline.
+          Mendukung key <strong>Google AI Studio (AIza...)</strong> maupun <strong>Vertex AI Express (AQ....)</strong>. Disarankan key <strong>AIza...</strong> dari <em>aistudio.google.com/apikey</em> agar 100% stabil di Safari iPhone.
         </p>
         <div style="display:flex;gap:8px;">
-          <input id="geminiKeyInput" type="password" class="hud-input" placeholder="Tempel Gemini API Key (AIza...)" />
+          <input id="geminiKeyInput" type="password" class="hud-input" placeholder="Tempel API Key (AIza... atau AQ....)" />
           <button class="btn-cyber-ghost" onclick="saveApiKey()">Simpan</button>
         </div>
+        <div style="display:flex;gap:8px;margin-top:8px;">
+          <button class="btn-cyber-ghost" style="flex:1;border-color:var(--cyan);color:var(--cyan);" onclick="testApiKey()">Tes Koneksi API</button>
+        </div>
+        <div id="apiTestResult" style="font-family:var(--font-mono);font-size:11px;color:var(--slate);margin-top:8px;line-height:1.45;"></div>
       </div>
 
       <!-- Auto Category Rules -->
@@ -2352,8 +2356,8 @@ Terima kasih.`;
       try {
         const batches = [];
         for (let i = 0; i < files.length; i++) {
-          const b64 = await fileToBase64(files[i]);
-          const rows = await callGeminiExtractMutasi(b64, files[i].type || 'image/jpeg');
+          const imgData = await prepareImageForVision(files[i]);
+          const rows = await callGeminiExtractMutasi(imgData.b64, imgData.mimeType);
           const maxDate = rows.length ? rows.map(r => r.date).sort().reverse()[0] : todayStr();
           batches.push({ label: `IMG #0${i + 1}`, maxDate, rows });
         }
@@ -2460,8 +2464,8 @@ Terima kasih.`;
     async function handleSingleScanFile(e) {
       const file = e.target.files[0];
       if (!file) return;
-      const b64 = await fileToBase64(file);
-      document.getElementById('scanPreviewImg').src = 'data:' + (file.type || 'image/jpeg') + ';base64,' + b64;
+      const imgData = await prepareImageForVision(file);
+      document.getElementById('scanPreviewImg').src = 'data:' + imgData.mimeType + ';base64,' + imgData.b64;
       document.getElementById('scanPreviewWrap').style.display = 'block';
 
       if (!state.apiKey) {
@@ -2471,7 +2475,7 @@ Terima kasih.`;
 
       document.getElementById('scanStatusMsg').textContent = 'MEMINDAI DENGAN GEMINI VISION...';
       try {
-        const res = await callGeminiExtractSingle(b64, file.type || 'image/jpeg');
+        const res = await callGeminiExtractSingle(imgData.b64, imgData.mimeType);
         closeModal('modalScan');
         openManualModal();
         setManualType(res.type === 'in' ? 'in' : 'out');
@@ -2501,15 +2505,44 @@ Terima kasih.`;
     }
 
     async function callGeminiRaw(parts) {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(state.apiKey)}`;
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contents: [{ parts }] })
-      });
-      if (!resp.ok) throw new Error('HTTP ' + resp.status + ' (cek API Key)');
-      const data = await resp.json();
-      return data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      const key = (state.apiKey || '').trim();
+      if (!key) throw new Error('API Key kosong');
+      const isVertex = key.startsWith('AQ.');
+      const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+      let lastErr = null;
+
+      for (const model of models) {
+        const url = isVertex
+          ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${encodeURIComponent(key)}`
+          : `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
+        const body = isVertex
+          ? { contents: [{ role: 'user', parts }] }
+          : { contents: [{ parts }] };
+        try {
+          const resp = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          });
+          if (resp.ok) {
+            const data = await resp.json();
+            return data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          }
+          let detail = '';
+          try {
+            const errJson = await resp.json();
+            detail = errJson?.error?.message || '';
+          } catch (_) {}
+          lastErr = new Error(`HTTP ${resp.status}${detail ? ': ' + detail.slice(0, 90) : ''}`);
+          if (resp.status === 400 || resp.status === 401 || resp.status === 403) break;
+        } catch (netErr) {
+          lastErr = new Error(isVertex
+            ? 'Koneksi Vertex AI (AQ.) diblokir browser/CORS. Gunakan key AIza... dari aistudio.google.com/apikey'
+            : ('Gagal koneksi: ' + netErr.message));
+          break;
+        }
+      }
+      throw lastErr || new Error('Gagal menghubungi Gemini API');
     }
 
     function extractJsonBlock(text) {
@@ -2612,8 +2645,16 @@ Terima kasih.`;
       checkPwaStatus();
       document.getElementById('geminiKeyInput').value = state.apiKey || '';
       const keyBadge = document.getElementById('apiKeyStatus');
-      keyBadge.textContent = state.apiKey ? 'KEY AKTIF' : 'OFFLINE MODE';
-      keyBadge.className = 'tag-pill' + (state.apiKey ? ' mint' : '');
+      if (!state.apiKey) {
+        keyBadge.textContent = 'OFFLINE MODE';
+        keyBadge.className = 'tag-pill';
+      } else if (state.apiKey.startsWith('AQ.')) {
+        keyBadge.textContent = 'VERTEX (AQ.)';
+        keyBadge.className = 'tag-pill mint';
+      } else {
+        keyBadge.textContent = 'AI STUDIO AKTIF';
+        keyBadge.className = 'tag-pill mint';
+      }
 
       const rulesHtml = state.rules.map(r => `
         <div class="legend-row">
@@ -2637,7 +2678,35 @@ Terima kasih.`;
       state.apiKey = document.getElementById('geminiKeyInput').value.trim();
       saveState();
       renderSistem();
-      showToast(state.apiKey ? 'Gemini API Key disimpan' : 'API Key dihapus');
+      document.getElementById('apiTestResult').textContent = '';
+      showToast(state.apiKey ? 'API Key disimpan' : 'API Key dihapus');
+    }
+
+    async function testApiKey() {
+      const box = document.getElementById('apiTestResult');
+      const inputKey = document.getElementById('geminiKeyInput').value.trim();
+      if (inputKey !== state.apiKey) {
+        state.apiKey = inputKey;
+        saveState();
+        renderSistem();
+      }
+      if (!state.apiKey) {
+        box.style.color = 'var(--crimson)';
+        box.textContent = 'Tempel API Key dulu lalu tekan Tes Koneksi API.';
+        return;
+      }
+      box.style.color = 'var(--cyan)';
+      box.textContent = 'MENGUJI KONEKSI KE SERVER GEMINI...';
+      try {
+        const reply = await callGeminiRaw([{ text: 'Balas tepat satu kata: OK' }]);
+        box.style.color = 'var(--mint)';
+        box.textContent = 'TERHUBUNG // Respons AI: ' + reply.trim().slice(0, 40);
+        showToast('Koneksi API berhasil');
+      } catch (err) {
+        box.style.color = 'var(--crimson)';
+        box.textContent = 'GAGAL // ' + err.message;
+        showToast('Tes API gagal');
+      }
     }
 
     function addAutoRule() {
@@ -2753,6 +2822,41 @@ Terima kasih.`;
         r.onload = () => resolve(String(r.result).split(',')[1]);
         r.onerror = reject;
         r.readAsDataURL(file);
+      });
+    }
+
+    function prepareImageForVision(file) {
+      return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const maxDim = 1600;
+            let w = img.naturalWidth || img.width;
+            let h = img.naturalHeight || img.height;
+            if (w > maxDim || h > maxDim) {
+              const scale = maxDim / Math.max(w, h);
+              w = Math.round(w * scale);
+              h = Math.round(h * scale);
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, w, h);
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+            URL.revokeObjectURL(url);
+            resolve({ b64: dataUrl.split(',')[1], mimeType: 'image/jpeg' });
+          } catch (e) {
+            URL.revokeObjectURL(url);
+            fileToBase64(file).then(b64 => resolve({ b64, mimeType: file.type || 'image/jpeg' })).catch(reject);
+          }
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(url);
+          fileToBase64(file).then(b64 => resolve({ b64, mimeType: file.type || 'image/jpeg' })).catch(reject);
+        };
+        img.src = url;
       });
     }
 
