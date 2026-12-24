@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ares-kratos-office-v5.3';
+const CACHE_NAME = 'ares-kratos-order-v6.1';
 const ASSETS = [
   './',
   './index.html',
@@ -26,7 +26,6 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);
   if (url.origin !== location.origin) return;
-  // Network-first so updates from GitHub Pages load immediately on iPhone
   e.respondWith(
     fetch(e.request, { cache: 'no-store' }).then((resp) => {
       if (resp && resp.status === 200) {
